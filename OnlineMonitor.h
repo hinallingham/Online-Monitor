@@ -15,6 +15,7 @@
 #include <RQ_OBJECT.h>
 #include <TApplication.h>
 #include <TCanvas.h>
+#include <TEfficiency.h>
 #include <TGCanvas.h>
 #include <TGDockableFrame.h>
 #include <TGFrame.h>
@@ -131,6 +132,24 @@ namespace corryvreckan {
         };
         std::vector<ResidualTrendData> residualTrendData_;
         void fillResidualTrend(const std::shared_ptr<Clipboard>& clipboard);
+
+        // DUT efficiency vs l1idC (Efficiency tab). The monitor does not select tracks itself: after
+        // every event it reads how far the efficiency module's eTotalEfficiency counters (selected
+        // tracks, and those with an associated DUT cluster) have moved, and books those tracks at
+        // the event's trigger number. The trend therefore uses exactly that module's cuts, and its
+        // sum equals the module's total. The efficiency module must run before OnlineMonitor.
+        struct EfficiencyTrendData {
+            std::string detectorName;
+            const TEfficiency* source = nullptr; // <efficiency_module>/<DUT>/eTotalEfficiency
+            double lastTotal = 0.0;              // counters as of the previous event
+            double lastPassed = 0.0;
+            TProfile* profile = nullptr; // one entry per selected track: 1 = associated DUT cluster, 0 = none
+        };
+        std::vector<EfficiencyTrendData> efficiencyTrendData_;
+        std::string efficiencyModule_;
+        bool efficiencyAxisSet_ = false; // x range moved to start at the first trigger number
+        bool efficiencyNoTriggerWarned_ = false;
+        void fillEfficiencyTrend(const std::shared_ptr<Clipboard>& clipboard);
 
         // GUI responsiveness: see gui_update()
         std::chrono::steady_clock::time_point lastProcessEvents_;

@@ -37,10 +37,11 @@ Canvases refresh automatically every `update` events **or** every 5 seconds — 
 
 | Feature | Description |
 |---|---|
-| 📊 **Multi-canvas display** | 16 canvases covering hitmaps, tracking, residuals, correlations, cluster size, timing, L1idC, and alignment drift |
+| 📊 **Multi-canvas display** | 17 canvases covering hitmaps, tracking, residuals, correlations, cluster size, timing, L1idC, DUT efficiency, and alignment drift |
 | 📈 **Timeline canvas** | Rolling TProfile: clusters/event per detector (top) + tracks/event (bottom) |
 | 📉 **Corr Trends canvas** | Per-event ΔX / ΔY global [mm] vs event number — early warning for alignment drift |
 | 🔢 **L1idC canvas** | l1idC vs event, wall-clock time vs event, inter-plane sync delta, coincidence rate — DAQ health at a glance |
+| 🎯 **Efficiency canvas** | DUT efficiency vs l1idC with the run total, counted exactly as `AnalysisEfficiency` counts it |
 | 📏 **Progress bar** | Color-coded event counter (blue → orange → green) toward a configurable target |
 | 📺 **Full-screen mode** | Expand any canvas to full display resolution with one click or keypress |
 | 💾 **Auto-save** | Periodic canvas export as timestamped PNG |
@@ -64,6 +65,7 @@ Canvases refresh automatically every `update` events **or** every 5 seconds — 
 | **Event Times** | Detectors | Event time distribution per detector (`Correlations` module output) |
 | **Cluster Size** | Detectors | Cluster size per detector (MALTA2 has no charge) |
 | **L1idC** | Detectors | l1idC vs event, wall-clock timer vs event, inter-plane l1idC delta, coincidence rate |
+| **Efficiency** | Detectors | DUT efficiency per l1idC bin (top) and selected tracks per bin (bottom), run total per DUT — see **Efficiency** below. Shown only when `AnalysisEfficiency` runs for the DUT |
 | **Correlation 1D X/Y** | Correlations 1D | 1D X and Y correlations per detector |
 | **Correlation 2D X/Y** | Correlations 2D | 2D local X and Y correlations per detector |
 | **DUTs** | DUTs | Per-DUT canvas: pixel hitmap, local residual X / Y (computed by OnlineMonitor, see **Residual Trend**), chip efficiency map (`AnalysisEfficiency`) — configurable via `dut_plots` |
@@ -125,6 +127,47 @@ problem mid-run, without waiting for the end-of-run residual distributions.
 
 ---
 
+### 🎯 Efficiency
+
+The **Efficiency** canvas shows each DUT's track-matching efficiency as the run goes on:
+
+- **Top**: efficiency per l1idC bin — one point per bin that has selected tracks, with its
+  Clopper-Pearson 68.3 % interval — and the run total as a dashed line. The run total and its
+  counts (matched / selected tracks) are written above the plot, one entry per DUT in the DUT's colour.
+- **Bottom**: selected tracks per bin, i.e. the statistics behind each point.
+
+How it is counted:
+
+- OnlineMonitor does **not** select tracks itself. After every event it reads how far the
+  `<efficiency_module>/<DUT>/eTotalEfficiency` counters (default `AnalysisEfficiency`) have moved,
+  and books those tracks at the event's trigger number. The selection is therefore exactly the
+  `AnalysisEfficiency` one (χ²/ndf, sensor edge, masked pixels, ROI, ...) with the cuts given in
+  the configuration, and the trend adds up to `eTotalEfficiency`. With the cuts of an online
+  configuration, the number is comparable to, but not the same as, an offline analysis with other cuts.
+- `AnalysisEfficiency` must run for the DUT **before** OnlineMonitor in the configuration. If it
+  does not, the DUT is left out of the canvas (and the canvas is not created when no DUT is left);
+  the reason is printed at `STATUS` level when the monitor starts.
+- X-axis: the trigger number `EventLoaderMALTA` gives the event — `l1idC`, or the 12-bit `l1id`
+  (which wraps at 4096) when `use_l1id = true`. It starts at the run's first trigger number;
+  bins are `update` triggers wide at first, and are merged as the run grows to stay at about 200.
+  Unlike the other trends (Timeline, Corr Trends, Res Trends), this axis is the hardware trigger
+  number, not the event counter, so it can be compared directly with the run's trigger count.
+- Bins without selected tracks get no point, rather than a 0 that would read as a dead DUT.
+- The trend is written to the histogram file as `OnlineMonitor/efficiency_trend_<DUT>` (a
+  TProfile: per bin, entries = selected tracks and mean = efficiency).
+
+A track through a part of the DUT that is not read out (a DAQ ROI, or masked double columns) has
+no chance of a DUT hit, and counts as a miss. To measure the efficiency of the read-out area only,
+give the DUT a corryvreckan `roi` in the geometry file, e.g. `roi = [64, 0], [64, 223], [511, 223], [511, 0]`
+(column, row), and leave a few pixels of margin at the edge of the read-out area: tracks right at
+the edge are partly lost to the track resolution. Note that `AnalysisEfficiency`'s own log line at
+the end of the run counts the tracks outside the `roi` as well; `eTotalEfficiency`, and so this
+canvas, does not. The DUT canvas's chip efficiency map shows all tracks and makes such an area easy to spot.
+
+The canvas has no digit key, so that `1`–`9` keep reaching the same canvases as before.
+
+---
+
 ### ⌨️ Keyboard Shortcuts
 
 | Key | Action |
@@ -155,6 +198,7 @@ problem mid-run, without waiting for the end-of-run residual distributions.
 | `ignore_aux` | `true` | Exclude detectors with auxiliary role |
 | `clustering_module` | `"Clustering4D"` | Source module for clustering plots |
 | `tracking_module` | `"Tracking4D"` | Source module for tracking plots |
+| `efficiency_module` | `"AnalysisEfficiency"` | Module whose `<DUT>/eTotalEfficiency` feeds the Efficiency canvas. It must run before OnlineMonitor |
 | `target_events` | `0` | Target number of coincident l1ids for the progress bar (`0` = disabled) |
 | `display_max_bins_1d` | `2000` | 1D histograms with more bins are drawn through a coarser display-only copy (`0` = never). The original histogram and the output file are unchanged |
 | `display_max_bins_2d` | `300` | Same per axis for 2D histograms |
@@ -219,10 +263,11 @@ LinuxはファイルへのConcurrent読み取りアクセスを許可してい�
 
 | 機能 | 説明 |
 |---|---|
-| 📊 **マルチキャンバス表示** | ヒットマップ・トラッキング・残差・相関・クラスターサイズ・タイミング・L1idC・アライメントドリフトをカバーする 16 キャンバス |
+| 📊 **マルチキャンバス表示** | ヒットマップ・トラッキング・残差・相関・クラスターサイズ・タイミング・L1idC・DUT効率・アライメントドリフトをカバーする 17 キャンバス |
 | 📈 **タイムラインキャンバス** | ローリングTProfile：上段に検出器ごとのclusters/event、下段にtracks/event |
 | 📉 **Corr Trends キャンバス** | イベント番号に対する ΔX / ΔY グローバル [mm] — アライメントドリフトの早期検出 |
 | 🔢 **L1idC キャンバス** | l1idC vs イベント・実時間 vs イベント・プレーン間 l1idC ズレ・coincidence rate — DAQ 品質を一画面で確認 |
+| 🎯 **Efficiency キャンバス** | DUT効率 vs l1idC とランの合計。数え方は`AnalysisEfficiency`とまったく同じ |
 | 📏 **プログレスバー** | 目標イベント数に向けた色付きカウンター（青→橙→緑） |
 | 📺 **全画面モード** | ワンクリックまたはキー操作で任意のキャンバスをフルディスプレイ解像度に拡大 |
 | 💾 **自動保存** | タイムスタンプ付きPNGへの定期キャンバスエクスポート |
@@ -246,6 +291,7 @@ LinuxはファイルへのConcurrent読み取りアクセスを許可してい�
 | **Event Times** | Detectors | 検出器ごとのイベント時刻分布（`Correlations` モジュール出力） |
 | **Cluster Size** | Detectors | 検出器ごとのクラスターサイズ（MALTA2は電荷を持たない） |
 | **L1idC** | Detectors | l1idC vs イベント、実時間 vs イベント、プレーン間 l1idC ズレ、coincidence rate — DAQ 品質一覧 |
+| **Efficiency** | Detectors | l1idCのビンごとのDUT効率（上段）とビンごとの選ばれたトラック数（下段）、DUTごとのランの合計 — 下記「Efficiency」参照。そのDUTで`AnalysisEfficiency`が動いているときだけ表示 |
 | **Correlation 1D X/Y** | Correlations 1D | 検出器ごとの1D相関（X・Y） |
 | **Correlation 2D X/Y** | Correlations 2D | 検出器ごとの2Dローカル相関（X・Y） |
 | **DUTs** | DUTs | DUTごとのキャンバス: ピクセルヒットマップ、ローカル残差X / Y（OnlineMonitorが計算、「Residualトレンド」参照）、チップ効率マップ（`AnalysisEfficiency`） — `dut_plots`で変更可 |
@@ -304,6 +350,44 @@ DUTキャンバスのresidual X / Y分布も、このDUTの値から作ってい
 
 ---
 
+### 🎯 Efficiency
+
+**Efficiency**キャンバスは、DUTごとのtrack-matching効率をラン中に表示する。
+
+- **上段**: l1idCのビンごとの効率。選ばれたトラックがあるビンだけに点を打ち、誤差はClopper-Pearsonの
+  68.3 %区間。ランの合計を破線で描き、合計の値と数（対応したトラック数 / 選ばれたトラック数）を
+  図の上にDUTの色で書く。
+- **下段**: ビンごとの選ばれたトラック数（各点の統計）。
+
+数え方:
+
+- OnlineMonitorはトラックを自分では選ばない。各eventのあと、`<efficiency_module>/<DUT>/eTotalEfficiency`
+  （既定は`AnalysisEfficiency`）の数がどれだけ増えたかを読み、その分のトラックをそのeventのトリガー番号に
+  入れる。そのため選び方（χ²/ndf、センサーの端、マスクした画素、ROI など）は`AnalysisEfficiency`と
+  まったく同じで、カットは設定ファイルの値になる。トレンドの合計は`eTotalEfficiency`と一致する。
+  onlineの設定のカットで数えるので、別のカットのオフライン解析の値とは近いが同じにはならない。
+- 設定ファイルでは、そのDUTの`AnalysisEfficiency`をOnlineMonitorより**前**に置く。ないDUTは
+  キャンバスに出ない（1つも残らなければキャンバス自体を作らない）。理由は起動時に`STATUS`で表示する。
+- X軸: `EventLoaderMALTA`がeventに付けたトリガー番号 — `l1idC`（`use_l1id = true`のときは12 bitで
+  4096で一周する`l1id`）。ランの最初のトリガー番号から始まり、ビンの幅は最初`update`トリガーで、
+  ランが伸びるとビンをまとめて約200ビンに保つ。ほかのトレンド（Timeline、Corr Trends、Res Trends）の
+  X軸はeventの数だが、この軸はハードウェアのトリガー番号なので、ランのトリガー数とそのまま比べられる。
+- 選ばれたトラックがないビンには点を打たない（0を描くと、DUTが止まったように見えるため）。
+- トレンドはヒストグラムファイルに`OnlineMonitor/efficiency_trend_<DUT>`（TProfile。ビンごとに
+  エントリー数 = 選ばれたトラック数、平均 = 効率）として書く。
+
+DUTの読み出していない場所（DAQのROIや、マスクしたdouble column）を通ったトラックは、DUTのヒットが
+出ようがないので、効率の分母に入って取りこぼしとして数えられる。読み出している範囲だけの効率を見るには、
+geometryファイルのDUTの節にcorryvreckanの`roi`を書く（例: `roi = [64, 0], [64, 223], [511, 223], [511, 0]`、
+（列, 行））。読み出している範囲の端には数画素の余裕をとる（端のすぐ近くのトラックは、トラックの位置の
+精度のために一部が読み出していない側に入る）。なお、ランの最後に`AnalysisEfficiency`自身がログに出す
+効率は`roi`の外のトラックも数えるが、`eTotalEfficiency`とこのキャンバスは数えない。DUTキャンバスの
+チップ効率マップは全トラックを描くので、こうした場所はそこで見つけやすい。
+
+数字キー`1`〜`9`の割り当てを変えないよう、このキャンバスには数字キーを割り当てていない。
+
+---
+
 ### ⌨️ キーボードショートカット
 
 | キー | 動作 |
@@ -334,6 +418,7 @@ DUTキャンバスのresidual X / Y分布も、このDUTの値から作ってい
 | `ignore_aux` | `true` | Auxiliaryロールの検出器を除外する |
 | `clustering_module` | `"Clustering4D"` | クラスタリングプロットのソースモジュール名 |
 | `tracking_module` | `"Tracking4D"` | トラッキングプロットのソースモジュール名 |
+| `efficiency_module` | `"AnalysisEfficiency"` | Efficiencyキャンバスの元にする`<DUT>/eTotalEfficiency`を持つモジュール名。OnlineMonitorより前に置く |
 | `target_events` | `0` | プログレスバーの目標値（l1idが揃ったevent数、`0`で無効） |
 | `display_max_bins_1d` | `2000` | これより多いビンの1Dヒストグラムは、表示専用の粗いコピーで描画する（`0`で無効）。元のヒストグラムと出力ファイルは変わらない |
 | `display_max_bins_2d` | `300` | 2Dヒストグラムの軸ごとの同様の上限 |

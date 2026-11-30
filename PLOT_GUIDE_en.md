@@ -29,7 +29,8 @@ along with **what to look for** in each canvas.
 11. [Correlation 1D X / Y](#11-correlation-1d-x--y)
 12. [Correlation 2D X / Y](#12-correlation-2d-x--y)
 13. [DUTs](#13-duts)
-14. [Priority Checklist During Beam Tests](#priority-checklist-during-beam-tests)
+14. [Efficiency](#14-efficiency)
+15. [Priority Checklist During Beam Tests](#priority-checklist-during-beam-tests)
 
 ---
 
@@ -288,6 +289,25 @@ Individual canvas per DUT (Device Under Test). Default plot list:
 
 ---
 
+## 14. Efficiency
+
+Track-matching efficiency of each DUT against l1idC. Drawn by OnlineMonitor itself; the numbers
+are exactly those of `AnalysisEfficiency`'s `eTotalEfficiency` (see **Efficiency** in the README).
+Shown only when the DUT's `AnalysisEfficiency` comes before OnlineMonitor in the configuration.
+
+| Pad | Plot | Axes | Description |
+|-----|------|------|-------------|
+| Top (67%) | points made from `efficiency_trend_<DUT>` (one colour per DUT) | X: l1idC, Y: efficiency | Efficiency per bin, with the Clopper-Pearson 68.3% interval; bins without tracks get no point. The dashed line and the number above the plot are the run total |
+| Bottom (33%) | entries of the same TProfile | X: l1idC, Y: tracks / bin | Selected tracks per bin, i.e. the statistics behind each point |
+
+### What to look for during beam tests
+
+- **Points scatter around the dashed line within their errors.** A steady drop from some point on → check the DUT (power, bias, threshold) and the synchronisation (L1idC canvas).
+- **Low but flat** → check, on the DUT canvas's chip efficiency map, whether tracks cross a part of the DUT that is not read out (a DAQ ROI, masked double columns). To see the read-out area only, give the DUT a `roi` in the geometry.
+- **Tracks per bin drop to 0** → tracking has stopped (check Timeline and L1idC); no efficiency point is drawn for those bins.
+
+---
+
 ## Priority Checklist During Beam Tests
 
 Follow this order at beam start and periodically throughout the run.
@@ -316,6 +336,7 @@ Follow this order at beam start and periodically throughout the run.
 | Continuously | **Timeline** | Stability of clusters/event and tracks/event |
 | Every 5 min | **L1idC** | Coincidence rate trend |
 | Every 10 min | **Corr Trends** | Any alignment drift |
+| As needed | **Efficiency** | DUT efficiency not dropping away from the dashed line (run total) |
 | As needed | **Residuals** | Peak remains at 0 |
 | As needed | **Charge Distributions** | No shift in MPV |
 

@@ -29,7 +29,8 @@
 11. [Correlation 1D X / Y](#11-correlation-1d-x--y)
 12. [Correlation 2D X / Y](#12-correlation-2d-x--y)
 13. [DUTs](#13-duts)
-14. [ビームテスト中の優先確認リスト](#ビームテスト中の優先確認リスト)
+14. [Efficiency](#14-efficiency)
+15. [ビームテスト中の優先確認リスト](#ビームテスト中の優先確認リスト)
 
 ---
 
@@ -286,6 +287,25 @@ DUT（Device Under Test）ごとの個別キャンバス。デフォルト設定
 
 ---
 
+## 14. Efficiency
+
+DUTごとのtrack-matching効率をl1idCに対して表示する。OnlineMonitor自身が描くキャンバスで、
+数は`AnalysisEfficiency`の`eTotalEfficiency`とまったく同じ（README「Efficiency」参照）。
+そのDUTの`AnalysisEfficiency`が設定ファイルでOnlineMonitorより前にあるときだけ表示される。
+
+| パッド | プロット | 軸 | 説明 |
+|--------|---------|-----|------|
+| 上段 (67%) | `efficiency_trend_<DUT>` から作る点（DUTごとに色分け） | X: l1idC, Y: 効率 | ビンごとの効率。誤差はClopper-Pearsonの68.3%区間。トラックのないビンには点を打たない。破線と図の上の数字はランの合計 |
+| 下段 (33%) | 同じTProfileのエントリー数 | X: l1idC, Y: トラック数 / ビン | ビンごとの選ばれたトラック数（各点の統計） |
+
+### ビームテスト中に見るべきこと
+
+- **点が破線のまわりに、誤差の範囲で散らばっていること**。ある時点から下がり続ける → DUTの状態（電源・バイアス・しきい値）、または同期を確認（L1idCキャンバスも見る）
+- **全体が低いが平ら** → DUTの読み出していない場所（DAQのROI、マスクしたdouble column）をトラックが通っていないか、DUTキャンバスのチップ効率マップで確認する。読み出している範囲だけを見るには、geometryのDUTに`roi`を書く
+- **下段のトラック数が0に落ちる** → トラッキングが止まっている（Timeline・L1idCを確認）。そのビンの効率の点は出ない
+
+---
+
 ## ビームテスト中の優先確認リスト
 
 ビーム開始直後と定期的に以下の順で確認することを推奨する。
@@ -314,6 +334,7 @@ DUT（Device Under Test）ごとの個別キャンバス。デフォルト設定
 | 常時 | **Timeline** | clusters/event・tracks/event の安定性 |
 | 5分ごと | **L1idC** | コインシデンスレートの推移 |
 | 10分ごと | **Corr Trends** | アライメントドリフトの有無 |
+| 適宜 | **Efficiency** | DUT効率が破線（ランの合計）から外れて下がっていないか |
 | 適宜 | **Residuals** | ピーク位置が 0 付近か |
 | 適宜 | **Charge Distributions** | MPVのシフトがないか |
 
