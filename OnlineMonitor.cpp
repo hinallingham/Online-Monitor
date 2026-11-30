@@ -32,6 +32,7 @@ OnlineMonitor::OnlineMonitor(Configuration& config, std::vector<std::shared_ptr<
     config_.setDefault<bool>("ignore_aux", true);
     config_.setDefault<std::string>("clustering_module", "Clustering4D");
     config_.setDefault<std::string>("tracking_module", "Tracking4D");
+    config_.setDefault<std::string>("efficiency_module", "AnalysisEfficiency");
 
     config_.setDefault<int>("display_max_bins_1d", 2000);
     config_.setDefault<int>("display_max_bins_2d", 300);
@@ -44,6 +45,7 @@ OnlineMonitor::OnlineMonitor(Configuration& config, std::vector<std::shared_ptr<
     ignoreAux = config_.get<bool>("ignore_aux");
     clusteringModule = config_.get<std::string>("clustering_module");
     trackingModule = config_.get<std::string>("tracking_module");
+    efficiencyModule_ = config_.get<std::string>("efficiency_module");
 
     // EventLoaderMALTA builds one Corryvreckan event per l1id(C) and only puts hits carrying that
     // l1id on the clipboard, so "every reference plane has a hit in this event" is the same as "the
@@ -155,6 +157,42 @@ void OnlineMonitor::initialize() {
         }
     }
 
+    // DUT efficiency vs l1idC (Efficiency tab): find each DUT's eTotalEfficiency, which the efficiency
+    // module booked in its own initialize() -- hence it has to come before OnlineMonitor in the
+    // configuration. Booked before gui_run() for the same reason as the residual trends.
+    {
+        static constexpr int kEfficiencyTrendNBins = 200;
+        for(auto& det : get_duts()) {
+            if(ignoreAux && det->isAuxiliary()) continue;
+            if(det->hasRole(DetectorRole::PASSIVE)) continue;
+
+            const std::string path = "/" + efficiencyModule_ + "/" + det->getName() + "/eTotalEfficiency";
+            auto* source = dynamic_cast<TEfficiency*>(gDirectory->Get(path.c_str()));
+            if(source == nullptr) {
+                // STATUS, not WARNING: online configurations run at log_level STATUS, which hides warnings
+                LOG(STATUS) << "Efficiency tab: no " << path << ", so " << det->getName() << " is not shown (run "
+                            << efficiencyModule_ << " for this DUT, before OnlineMonitor)";
+                continue;
+            }
+
+            EfficiencyTrendData ed;
+            ed.detectorName = det->getName();
+            ed.source = source;
+            ed.lastTotal = source->GetTotalHistogram()->GetBinContent(1);
+            ed.lastPassed = source->GetPassedHistogram()->GetBinContent(1);
+            // Provisional range: moved to start at the first trigger number in fillEfficiencyTrend()
+            ed.profile = new TProfile(("efficiency_trend_" + det->getName()).c_str(),
+                                      (det->getName() + " efficiency vs l1idC;l1idC;efficiency").c_str(),
+                                      kEfficiencyTrendNBins,
+                                      0.0,
+                                      static_cast<double>(kEfficiencyTrendNBins * updateNumber));
+            ed.profile->SetCanExtend(TH1::kAllAxes);
+            ed.profile->SetStats(false);
+            efficiencyTrendData_.push_back(ed);
+            LOG(STATUS) << "Efficiency tab: " << det->getName() << " from " << path;
+        }
+    }
+
     gui_run();
 
     // Timeline: 200 bins, each bin = one update interval
@@ -221,6 +259,7 @@ StatusCode OnlineMonitor::run(const std::shared_ptr<Clipboard>& clipboard) {
     fillTimeline(clipboard);
     fillCorrelation(clipboard);
     fillResidualTrend(clipboard);
+    fillEfficiencyTrend(clipboard);
 
     // runCount_ (one per run() call) stays the denominator for all rate-style metrics computed in
     // gui_update() below; eventNumber (displayed Events count) only advances when this event's
@@ -526,6 +565,24 @@ void OnlineMonitor::gui_run() {
         gui->canvasOrder_.push_back("L1idCCanvas");
     }
 
+    // DUT efficiency vs l1idC: drawn by the GUI itself, like the trend canvases. Placed after L1idC
+    // so the digit keys 1-9 keep reaching the same canvases as before.
+    if(!efficiencyTrendData_.empty()) {
+        for(auto& ed : efficiencyTrendData_) {
+            GuiDisplay::EfficiencyData gd;
+            gd.detectorName = ed.detectorName;
+            gd.profile = ed.profile;
+            gd.source = ed.source;
+            gd.color = gui->detectorColors_[ed.detectorName];
+            gui->efficiencyData_.push_back(gd);
+        }
+        gui->buttons["Efficiency"] = new TGTextButton(gui->buttonGroups["Detectors"], "Efficiency");
+        gui->buttonGroups["Detectors"]->AddFrame(gui->buttons["Efficiency"],
+                                                 new TGLayoutHints(kLHintsTop | kLHintsExpandX, 0, 0, 0, 0));
+        gui->buttons["Efficiency"]->Connect("Pressed()", "corryvreckan::GuiDisplay", gui, "DisplayEfficiency()");
+        gui->canvasOrder_.push_back("EfficiencyCanvas");
+    }
+
     AddCanvasGroup("Correlations 1D");
     AddCanvas("1D X", "Correlations 1D", canvas_cx);
     gui->canvasOrder_.push_back("1D XCanvas");
@@ -759,6 +816,60 @@ void OnlineMonitor::fillResidualTrend(const std::shared_ptr<Clipboard>& clipboar
     for(auto& rd : residualTrendData_) {
         rebinIfNeeded(rd.profileX);
         rebinIfNeeded(rd.profileY);
+    }
+}
+
+void OnlineMonitor::fillEfficiencyTrend(const std::shared_ptr<Clipboard>& clipboard) {
+    if(efficiencyTrendData_.empty()) return;
+
+    // x = the trigger number EventLoaderMALTA gave this event: l1idC (l1id if use_l1id = true)
+    bool hasTrigger = false;
+    double trigger = 0.0;
+    if(clipboard->isEventDefined()) {
+        auto triggers = clipboard->getEvent()->triggerList();
+        if(!triggers.empty()) {
+            trigger = static_cast<double>(triggers.begin()->first);
+            hasTrigger = true;
+        }
+    }
+
+    // Start the axis at the run's first trigger number rather than at 0, so a run whose l1idC
+    // starts high does not spend most of its bins on the empty stretch below it.
+    if(hasTrigger && !efficiencyAxisSet_) {
+        for(auto& ed : efficiencyTrendData_) {
+            const int nbins = ed.profile->GetNbinsX();
+            ed.profile->SetBins(nbins, trigger, trigger + static_cast<double>(nbins) * updateNumber);
+        }
+        efficiencyAxisSet_ = true;
+    }
+
+    for(auto& ed : efficiencyTrendData_) {
+        // The efficiency module ran on this event just before us: whatever its counters moved by
+        // are this event's selected tracks.
+        const double total = ed.source->GetTotalHistogram()->GetBinContent(1);
+        const double passed = ed.source->GetPassedHistogram()->GetBinContent(1);
+        const long nTotal = std::lround(total - ed.lastTotal);
+        const long nPassed = std::lround(passed - ed.lastPassed);
+        ed.lastTotal = total;
+        ed.lastPassed = passed;
+        if(nTotal <= 0) continue;
+        if(!hasTrigger) {
+            if(!efficiencyNoTriggerWarned_) {
+                LOG(STATUS) << "Efficiency tab: an event without a trigger number -- its selected tracks are left out "
+                               "of the trend (the run total still counts them). Reported once.";
+                efficiencyNoTriggerWarned_ = true;
+            }
+            continue;
+        }
+        for(long i = 0; i < nTotal; i++) {
+            ed.profile->Fill(trigger, i < nPassed ? 1.0 : 0.0);
+        }
+    }
+
+    // Keep bin count bounded (same rebin logic as fillTimeline/fillCorrelation)
+    for(auto& ed : efficiencyTrendData_) {
+        const int n = ed.profile->GetNbinsX();
+        if(n > timelineNBins_) ed.profile->RebinX(n / timelineNBins_);
     }
 }
 

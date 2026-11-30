@@ -18,21 +18,27 @@
 // Global includes
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <iostream>
+#include <limits>
 #include "signal.h"
 
 // ROOT includes
 #include <RQ_OBJECT.h>
 #include <TCanvas.h>
 #include <TColor.h>
+#include <TEfficiency.h>
 #include <TGLabel.h>
 #include <TGProgressBar.h>
 #include <TGStatusBar.h>
+#include <TGraphAsymmErrors.h>
+#include <TH1D.h>
 #include <TH1F.h>
 #include <TH2F.h>
 #include <TLatex.h>
 #include <TLegend.h>
+#include <TLine.h>
 #include <TPad.h>
 #include <TProfile.h>
 #include <TProfile2D.h>
@@ -108,6 +114,17 @@ namespace corryvreckan {
         };
         std::vector<TrendData> correlationTrendData_;
         std::vector<TrendData> residualTrendData_;
+
+        // DUT efficiency vs l1idC (Efficiency tab), filled by OnlineMonitor from the efficiency
+        // module's counters. The profile holds one entry per selected track (1 = associated DUT
+        // cluster, 0 = none), so per bin: entries = selected tracks, mean x entries = matched ones.
+        struct EfficiencyData {
+            std::string detectorName;
+            TProfile* profile = nullptr;
+            const TEfficiency* source = nullptr; // run total, as the efficiency module reports it
+            Color_t color = kBlack;
+        };
+        std::vector<EfficiencyData> efficiencyData_;
 
         // One colour scheme for the whole GUI: a plane keeps the same colour in the
         // timeline legend, the correlation/residual trends and its own distributions,
@@ -455,6 +472,10 @@ namespace corryvreckan {
                 DisplayResidualTrend();
                 return;
             }
+            if(currentCanvas_ == "EfficiencyCanvas") {
+                DisplayEfficiency();
+                return;
+            }
             if(drawnPads_.empty()) {
                 canvas->GetCanvas()->Paint();
                 canvas->GetCanvas()->Update();
@@ -584,6 +605,173 @@ namespace corryvreckan {
         inline void DisplayResidualTrend() {
             // Residuals move by microns: a 0.1 mm floor on the margin would flatten them
             DrawTrendCanvas("ResidualTrendCanvas", residualTrendData_, "Local residual X [mm]", "Local residual Y [mm]", 0.002);
+        }
+
+        inline void DisplayEfficiency() {
+            if(efficiencyData_.empty()) return;
+            auto drawStart = std::chrono::steady_clock::now();
+            currentCanvas_ = "EfficiencyCanvas";
+
+            canvas->GetCanvas()->Clear();
+            drawnPads_.clear();
+            DrawEfficiencyPads(canvas->GetCanvas(), 0.10f);
+
+            canvas->GetCanvas()->Paint();
+            canvas->GetCanvas()->Update();
+            ReportDraw("Drawing", drawStart);
+        }
+
+        /// Efficiency tab. Top: DUT efficiency per l1idC bin -- one point per bin that has selected
+        /// tracks, with its Clopper-Pearson 68.3 % interval -- and the run total as a dashed line and in
+        /// the legend. Bottom: selected tracks per bin. The points and counts are display-only objects
+        /// rebuilt from the profiles on every draw, so a bin without tracks shows nothing instead of a 0
+        /// that would read as a dead DUT.
+        void DrawEfficiencyPads(TVirtualPad* parent, float leftMargin) {
+            // x range: from the first trigger number to the last bin with tracks. The profiles'
+            // axes double whenever they extend, which would otherwise leave up to half the plot empty.
+            double xlo = std::numeric_limits<double>::max();
+            double xhi = std::numeric_limits<double>::lowest();
+            double xFilled = std::numeric_limits<double>::lowest();
+            for(auto& ed : efficiencyData_) {
+                const TAxis* ax = ed.profile->GetXaxis();
+                xlo = std::min(xlo, ax->GetXmin());
+                xhi = std::max(xhi, ax->GetXmax());
+                for(int b = ed.profile->GetNbinsX(); b >= 1; b--) {
+                    if(ed.profile->GetBinEntries(b) > 0) {
+                        xFilled = std::max(xFilled, ax->GetBinUpEdge(b));
+                        break;
+                    }
+                }
+            }
+            if(xFilled > xlo) {
+                xhi = std::min(xhi, xFilled + 0.02 * (xFilled - xlo));
+            }
+
+            std::vector<TGraphAsymmErrors*> points;
+            std::vector<TH1D*> tracks;
+            // y range from the points of bins with enough tracks: a bin with a handful (typically the
+            // newest one) has a wide interval or an extreme value and would otherwise squash the rest.
+            static constexpr double kMinTracksForRange = 10;
+            double yLow = 1.0;       // lowest point among bins with >= kMinTracksForRange tracks
+            double yLowAll = 1.0;    // lowest point among all bins, used when no bin has that many
+            bool anyWellFilled = false;
+            double tracksMax = 0.0;
+            for(auto& ed : efficiencyData_) {
+                const TProfile* p = ed.profile;
+                const int nb = p->GetNbinsX();
+                TDirectory::TContext noDirectory(nullptr); // display-only: never in the output file
+                auto* g = new TGraphAsymmErrors();
+                g->SetBit(kCanDelete);
+                auto* t = new TH1D(("efficiency_tracks_" + ed.detectorName).c_str(),
+                                   "",
+                                   nb,
+                                   p->GetXaxis()->GetXmin(),
+                                   p->GetXaxis()->GetXmax());
+                t->SetDirectory(nullptr);
+                t->SetBit(kCanDelete);
+                for(int b = 1; b <= nb; b++) {
+                    const double n = p->GetBinEntries(b); // selected tracks
+                    if(n <= 0) continue;
+                    const double k = std::round(p->GetBinContent(b) * n); // with an associated DUT cluster
+                    const double eff = k / n;
+                    const double lo = TEfficiency::ClopperPearson(n, k, 0.683, false);
+                    const double hi = TEfficiency::ClopperPearson(n, k, 0.683, true);
+                    const int i = g->GetN();
+                    g->SetPoint(i, p->GetBinCenter(b), eff);
+                    g->SetPointError(i, 0.0, 0.0, eff - lo, hi - eff);
+                    yLowAll = std::min(yLowAll, eff);
+                    if(n >= kMinTracksForRange) {
+                        yLow = std::min(yLow, eff);
+                        anyWellFilled = true;
+                    }
+                    t->SetBinContent(b, n);
+                    tracksMax = std::max(tracksMax, n);
+                }
+                g->SetMarkerStyle(20);
+                g->SetMarkerSize(0.7f);
+                g->SetMarkerColor(ed.color);
+                g->SetLineColor(ed.color);
+                g->SetLineWidth(2);
+                t->SetLineColor(ed.color);
+                t->SetLineWidth(2);
+                points.push_back(g);
+                tracks.push_back(t);
+            }
+
+            // Top pad (67%): efficiency per bin
+            parent->cd();
+            TPad* padEff = new TPad("padEff", "", 0.0, 0.33, 1.0, 1.0);
+            padEff->SetMargin(leftMargin, 0.02f, 0.02f, 0.12f);
+            padEff->SetGridx();
+            padEff->SetGridy();
+            padEff->Draw();
+            padEff->cd();
+
+            // At least 0.93-1.02, so a wobble of a few permille around 99 % does not fill the pad;
+            // lower as soon as a point goes lower. Error bars and points of sparse bins may be clipped.
+            const double yMin = std::max(0.0, std::min(anyWellFilled ? yLow : yLowAll, 0.95) - 0.05);
+            TH1F* frame = padEff->DrawFrame(xlo, yMin, xhi, 1.02);
+            frame->GetYaxis()->SetTitle("DUT efficiency");
+            frame->GetYaxis()->SetTitleOffset(1.1f);
+            frame->GetYaxis()->SetTickLength(0.01f); // fraction of the (wide) pad width
+            frame->GetXaxis()->SetLabelSize(0.0f);
+
+            // Run total per DUT: a dashed line in the plot, and the number in the top margin -- not
+            // in a legend box, which would cover the points wherever the efficiency happens to sit.
+            const float textWidth = (0.98f - leftMargin) / static_cast<float>(efficiencyData_.size());
+            for(size_t i = 0; i < efficiencyData_.size(); i++) {
+                auto& ed = efficiencyData_[i];
+                const double total = ed.source->GetTotalHistogram()->GetBinContent(1);
+                const double passed = ed.source->GetPassedHistogram()->GetBinContent(1);
+                if(total > 0) {
+                    auto* line = new TLine(xlo, passed / total, xhi, passed / total);
+                    line->SetLineColor(ed.color);
+                    line->SetLineStyle(2);
+                    line->SetLineWidth(2);
+                    line->SetBit(kCanDelete);
+                    line->Draw();
+                }
+                if(points[i]->GetN() > 0) {
+                    points[i]->Draw("P");
+                }
+                auto* text = new TLatex(leftMargin + textWidth * static_cast<float>(i),
+                                        0.935,
+                                        total > 0 ? Form("%s   run total %.2f %%  (%.0f / %.0f tracks)",
+                                                         ed.detectorName.c_str(),
+                                                         100.0 * passed / total,
+                                                         passed,
+                                                         total)
+                                                  : Form("%s   no selected tracks yet", ed.detectorName.c_str()));
+                text->SetNDC();
+                text->SetTextFont(42);
+                text->SetTextSize(0.05f);
+                text->SetTextColor(ed.color);
+                text->SetBit(kCanDelete);
+                text->Draw();
+            }
+
+            // Bottom pad (33%): selected tracks per bin, i.e. the statistics behind each point
+            parent->cd();
+            TPad* padTracks = new TPad("padEffTracks", "", 0.0, 0.0, 1.0, 0.33);
+            padTracks->SetMargin(leftMargin, 0.02f, 0.22f, 0.02f);
+            padTracks->SetGridx();
+            padTracks->SetGridy();
+            padTracks->Draw();
+            padTracks->cd();
+
+            TH1F* tframe = padTracks->DrawFrame(xlo, 0.0, xhi, tracksMax * 1.1 + 1.0);
+            tframe->GetXaxis()->SetTitle("l1idC");
+            tframe->GetYaxis()->SetTitle("Tracks / bin");
+            tframe->GetXaxis()->SetTitleSize(0.08f);
+            tframe->GetXaxis()->SetLabelSize(0.07f);
+            tframe->GetYaxis()->SetTitleSize(0.08f);
+            tframe->GetYaxis()->SetLabelSize(0.07f);
+            tframe->GetYaxis()->SetTitleOffset(0.5f);
+            tframe->GetYaxis()->SetNdivisions(505);
+            tframe->GetYaxis()->SetTickLength(0.01f);
+            for(auto* t : tracks) {
+                t->Draw("HIST SAME");
+            }
         }
 
         void DrawTrendCanvas(const char* canvasName,
@@ -727,6 +915,7 @@ namespace corryvreckan {
                             if(name == "TimelineCanvas") DisplayTimeline();
                             else if(name == "CorrelationCanvas") DisplayCorrelation();
                             else if(name == "ResidualTrendCanvas") DisplayResidualTrend();
+                            else if(name == "EfficiencyCanvas") DisplayEfficiency();
                             else Display(const_cast<char*>(name.c_str()));
                         }
                     }
@@ -815,6 +1004,22 @@ namespace corryvreckan {
                     timelineTrackProfile_->Draw("HIST");
                 }
                 fc->Paint(); fc->Update();
+                return;
+            }
+
+            // Efficiency full screen
+            if(currentCanvas_ == "EfficiencyCanvas" && !efficiencyData_.empty()) {
+                UInt_t sw = gClient->GetDisplayWidth();
+                UInt_t sh = gClient->GetDisplayHeight();
+                TCanvas* fc = new TCanvas("fs_Efficiency",
+                                          "Efficiency",
+                                          0,
+                                          0,
+                                          static_cast<Int_t>(sw),
+                                          static_cast<Int_t>(sh > 50 ? sh - 50 : sh));
+                DrawEfficiencyPads(fc, 0.08f);
+                fc->Paint();
+                fc->Update();
                 return;
             }
 
